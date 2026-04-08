@@ -1,0 +1,108 @@
+const { 
+    default: makeWASocket, 
+    useMultiFileAuthState, 
+    DisconnectReason 
+} = require("@whiskeysockets/baileys");
+const { Boom } = require("@hapi/boom");
+const { createCanvas } = require('canvas');
+const pino = require('pino');
+
+// --- KONFIGURASI IDENTITAS ---
+const OWNER_NUM = "6285117779465"; 
+const OWNER_NAME = "Raka";
+const BOT_NAME = "Alex";
+const FULL_BOT_NAME = "Alexander Khitomo";
+
+// Fungsi Gambar Brat (Background Putih, Teks Hitam)
+async function createBrat(text) {
+    const canvas = createCanvas(512, 512);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.fillStyle = '#000000';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    
+    let fontSize = 90;
+    if (text.length > 10) fontSize = 60;
+    if (text.length > 20) fontSize = 40;
+    
+    ctx.font = `bold ${fontSize}px Arial`;
+    ctx.fillText(text, 256, 256);
+    return canvas.toBuffer();
+}
+
+async function startBot() {
+    const { state, saveCreds } = await useMultiFileAuthState('session_alex');
+    
+    const alex = makeWASocket({
+        logger: pino({ level: 'silent' }),
+        auth: state,
+        printQRInTerminal: true,
+        browser: [FULL_BOT_NAME, "Chrome", "1.0.0"]
+    });
+
+    alex.ev.on('creds.update', saveCreds);
+
+    alex.ev.on('connection.update', (update) => {
+        const { connection, lastDisconnect } = update;
+        if (connection === 'close') {
+            const shouldReconnect = (lastDisconnect.error instanceof Boom)?.output?.statusCode !== DisconnectReason.loggedOut;
+            if (shouldReconnect) startBot();
+        } else if (connection === 'open') {
+            console.log(`\n=====================================`);
+            console.log(`✅ ${FULL_BOT_NAME} BERHASIL AKTIF`);
+            console.log(`👤 Owner: ${OWNER_NAME}`);
+            console.log(`=====================================\n`);
+        }
+    });
+
+    alex.ev.on('messages.upsert', async (m) => {
+        const msg = m.messages[0];
+        if (!msg.message || msg.key.fromMe) return;
+
+        const from = msg.key.remoteJid;
+        const body = msg.message.conversation || msg.message.extendedTextMessage?.text || "";
+        const prefix = ".";
+        
+        if (!body.startsWith(prefix)) return;
+        
+        const command = body.slice(1).trim().split(/ +/).shift().toLowerCase();
+        const args = body.trim().split(/ +/).slice(1);
+        const text = args.join(" ");
+
+        // LOGIKA MENU
+        if (command === 'menu') {
+            const menu = `Halo, saya *${BOT_NAME}*!\nNama lengkap: *${FULL_BOT_NAME}*\nOwner: *${OWNER_NAME}*\n\n*FITUR:*\n- ${prefix}brat <teks>\n- ${prefix}owner`;
+            await alex.sendMessage(from, { text: menu }, { quoted: msg });
+        }
+
+        // LOGIKA BRAT
+        if (command === 'brat') {
+            if (!text) return alex.sendMessage(from, { text: "Masukkan teks! Contoh: .brat mualas" });
+            try {
+                const buffer = await createBrat(text);
+                await alex.sendMessage(from, { 
+                    sticker: buffer,
+                    packname: `${FULL_BOT_NAME}`,
+                    author: `Owner: ${OWNER_NAME}`
+                }, { quoted: msg });
+            } catch (e) {
+                await alex.sendMessage(from, { text: "Error saat membuat stiker." });
+            }
+        }
+
+        // LOGIKA OWNER
+        if (command === 'owner') {
+            const vcard = 'BEGIN:VCARD\n' + 'VERSION:3.0\n' + 
+                          `FN:${OWNER_NAME}\n` + 
+                          `TEL;type=CELL;type=VOICE;waid=${OWNER_NUM}:+${OWNER_NUM}\n` + 
+                          'END:VCARD';
+            await alex.sendMessage(from, { 
+                contacts: { displayName: OWNER_NAME, contacts: [{ vcard }] } 
+            }, { quoted: msg });
+        }
+    });
+}
+
+startBot();
